@@ -1,8 +1,8 @@
 const TelegramBot = require("node-telegram-bot-api");
 
 const BOT_TOKEN = process.env.BOT_TOKEN;
-const GEMINI_API_KEY = process.env.GEMINI_API_KEY;
-const MODEL = process.env.GEMINI_MODEL || "gemini-2.5-flash";
+const OPENROUTER_API_KEY = process.env.OPENROUTER_API_KEY;
+const MODEL = process.env.OPENROUTER_MODEL || "openrouter/free";
 
 if (!BOT_TOKEN) {
   console.error("BOT_TOKEN تنظیم نشده است.");
@@ -12,78 +12,47 @@ if (!BOT_TOKEN) {
 const bot = new TelegramBot(BOT_TOKEN, { polling: true });
 const histories = new Map();
 
-async function askGemini(chatId, userText) {
-  if (!GEMINI_API_KEY) {
-    return "کلید GEMINI_API_KEY هنوز در تنظیمات سرور تنظیم نشده است.";
+async function askOpenRouter(chatId, userText) {
+  if (!OPENROUTER_API_KEY) {
+    return "کلید OPENROUTER_API_KEY در تنظیمات سرور تنظیم نشده است.";
   }
 
   const prev = histories.get(chatId) || [];
-  const contents = [
+  const messages = [
+    { role: "system", content: "دستیار فارسی‌زبان در تلگرام هستی. کوتاه، دقیق و مفید پاسخ بده." },
     ...prev,
-    { role: "user", parts: [{ text: userText }] }
-  ].slice(-12);
+    { role: "user", content: userText },
+  ].slice(-13);
 
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent?key=${encodeURIComponent(GEMINI_API_KEY)}`;
-
-  const res = await fetch(url, {
+  const res = await fetch("https://openrouter.ai/api/v1/chat/completions", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      systemInstruction: {
-        parts: [{ text: "تو یک دستیار هوشمند فارسی‌زبان در تلگرام هستی. کوتاه، دقیق و مفید پاسخ بده." }]
-      },
-      contents
-    })
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${OPENROUTER_API_KEY}`,
+    },
+    body: JSON.stringify({ model: MODEL, messages }),
   });
 
-  const data = await res.json();
   if (!res.ok) {
-    const msg = data?.error?.message || "خطا در ارتباط با Gemini API";
-    throw new Error(msg);
+    const errText = await res.text();
+    throw new Error(`HTTP ${res.status}: ${errText}`);
   }
 
-  const reply =
-    data?.candidates?.[0]?.content?.parts
-      ?.map((p) => p.text)
-      .filter(Boolean)
-      .join("\n") || "پاسخی دریافت نشد.";
+  const data = await res.json();
+  const reply = data?.choices?.[0]?.message?.content?.trim() || "پاسخی دریافت نشد.";
 
-  histories.set(chatId, [
-    ...contents,
-    { role: "model", parts: [{ text: reply }] }
-  ]);
-
+  histories.set(chatId, [...prev, { role: "user", content: userText }, { role: "assistant", content: reply }].slice(-12));
   return reply;
 }
 
-bot.onText(/\/start/, (msg) => {
-  histories.delete(msg.chat.id);
-  bot.sendMessage(
-    msg.chat.id,
-    "سلام! ربات روی سرور Altare روشن است و به جمینای وصل شده. سوالت را بپرس؛ برای پاک کردن تاریخچه /clear بزن."
-  );
-});
-
-bot.onText(/\/clear/, (msg) => {
-  histories.delete(msg.chat.id);
-  bot.sendMessage(msg.chat.id, "تاریخچه این گفتگو پاک شد.");
-});
-
 bot.on("message", async (msg) => {
   if (!msg.text || msg.text.startsWith("/")) return;
-
   const chatId = msg.chat.id;
   try {
     await bot.sendChatAction(chatId, "typing");
-    const reply = await askGemini(chatId, msg.text);
-
-    for (let i = 0; i < reply.length; i += 3800) {
-      await bot.sendMessage(chatId, reply.slice(i, i + 3800));
-    }
+    const reply = await askOpenRouter(chatId, msg.text);
+    await bot.sendMessage(chatId, reply);
   } catch (err) {
-    console.error("Gemini error:", err.message);
     await bot.sendMessage(chatId, `خطا در گرفتن پاسخ: ${err.message}`);
   }
 });
-
-console.log("Bot started...");
